@@ -11,7 +11,7 @@ const PERSON_SCALE = 1;
 const PERSON_BASELINE_DROP = 0.06;
 const FRAME_SHADOW_CROP = 64;
 const STRIP_COUNT = 3;
-const BG_REMOVAL_URL = "http://127.0.0.1:8765/remove-bg";
+const BG_REMOVAL_URL = "/api/remove-bg";
 const BACKGROUND_OPTIONS = [
   { id: "bg-1", name: "Mountains", previewSrc: "/select1.png", src: "/bg1.png" },
   { id: "bg-2", name: "Beach", previewSrc: "/select2.png", src: "/bg2.png" },
@@ -135,18 +135,6 @@ function makePreviewUrl(sourceCanvas, ratio, focusY = 0.5) {
   const ctx = canvas.getContext("2d");
   setCanvasCoverWithFocus(ctx, sourceCanvas, sourceCanvas.width, sourceCanvas.height, 0, 0, width, height, 0.5, focusY);
   return canvas.toDataURL("image/png");
-}
-
-function canvasToBlob(canvas, type = "image/png", quality) {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (blob) {
-        resolve(blob);
-      } else {
-        reject(new Error("Could not encode camera frame."));
-      }
-    }, type, quality);
-  });
 }
 
 function loadImageFromBlob(blob) {
@@ -499,9 +487,9 @@ export default function App() {
     const backgroundImage = backgroundImageRef.current;
     setCanvasCover(ctx, backgroundImage, backgroundImage.naturalWidth, backgroundImage.naturalHeight, 0, 0, poseCanvas.width, poseCanvas.height);
 
-    const processedByLocalApi = await drawLocalBackgroundRemoval(ctx, sourceCanvas, width, height);
-    if (processedByLocalApi) {
-      console.info("[bg-removal] Using local API result from", BG_REMOVAL_URL);
+    const processedByRunpod = await drawRunpodBackgroundRemoval(ctx, sourceCanvas, width, height);
+    if (processedByRunpod) {
+      console.info("[bg-removal] Using Runpod result");
       return poseCanvas;
     }
 
@@ -518,23 +506,15 @@ export default function App() {
     return poseCanvas;
   }
 
-  async function drawLocalBackgroundRemoval(ctx, sourceCanvas, width, height) {
+  async function drawRunpodBackgroundRemoval(ctx, sourceCanvas, width, height) {
     try {
-      console.info("[bg-removal] Sending frame to local API:", BG_REMOVAL_URL);
+      console.info("[bg-removal] Sending frame to Runpod");
       updateStatus("Removing background");
-
-      const frameBlob = await canvasToBlob(sourceCanvas);
-
-      const formData = new FormData();
-      formData.append("file", frameBlob, "camera.png");
-      formData.append("model", "u2netp");
-      formData.append("enhance_mode", "basic");
-      formData.append("feather", "1");
-      formData.append("output_format", "png");
 
       const response = await fetch(BG_REMOVAL_URL, {
         method: "POST",
-        body: formData,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ imageData: sourceCanvas.toDataURL("image/png") }),
       });
 
       if (!response.ok) {
@@ -543,11 +523,11 @@ export default function App() {
 
       const processedImage = await loadImageFromBlob(await response.blob());
       drawProcessedPerson(ctx, keyedCanvasRef.current, processedImage, 0, 0, width, height);
-      console.info("[bg-removal] Local API completed successfully");
+      console.info("[bg-removal] Runpod completed successfully");
       return true;
     } catch (error) {
-      console.warn("Local background removal failed, using browser fallback.", error);
-      updateStatus("Local background removal unavailable, using fallback", "error");
+      console.warn("Runpod background removal failed, using browser fallback.", error);
+      updateStatus("Runpod unavailable, using browser fallback", "error");
       return false;
     }
   }
