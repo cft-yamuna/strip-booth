@@ -183,7 +183,7 @@ export default function App() {
           facingMode: "user",
           width: { ideal: 1920 },
           height: { ideal: 1080 },
-          frameRate: { ideal: 30, max: 30 },
+          frameRate: { ideal: 60 },
         },
         audio: false,
       });
