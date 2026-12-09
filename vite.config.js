@@ -1,14 +1,28 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { getImageBase64, getBackgroundRemovalStatus, isValidJobId, submitBackgroundRemoval } from "./api/remove-bg.js";
+import { createStripDownloads } from "./server/strip-download.js";
 
 const OUTPUT_DIR = path.resolve(process.cwd(), "output_images");
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 
 function getTimestampedFilename() {
   return `photo-strip-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
+}
+
+async function saveImage(imageBuffer) {
+  let filename = getTimestampedFilename();
+  try {
+    await fs.writeFile(path.join(OUTPUT_DIR, filename), imageBuffer, { flag: "wx" });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    filename = filename.replace(/\.png$/, `-${randomUUID()}.png`);
+    await fs.writeFile(path.join(OUTPUT_DIR, filename), imageBuffer, { flag: "wx" });
+  }
+  return filename;
 }
 
 async function readJsonBody(req) {
@@ -24,71 +38,82 @@ async function readJsonBody(req) {
   return JSON.parse(body || "{}");
 }
 
-function outputImageSaver() {
+function outputImageSaver(downloadHost) {
   return {
     name: "output-image-saver",
-    configureServer(server) {
-      server.middlewares.use("/api/save-output-image", async (req, res) => {
-        if (req.method !== "POST") {
-          res.statusCode = 405;
-          res.end("Method not allowed");
+    configureServer: configure,
+    configurePreviewServer: configure,
+  };
+
+  function configure(server) {
+    const downloads = createStripDownloads(OUTPUT_DIR, downloadHost);
+    server.httpServer?.once("close", downloads.close);
+
+    server.middlewares.use("/api/save-output-image", async (req, res) => {
+      if (req.method !== "POST") {
+        res.statusCode = 405;
+        res.end("Method not allowed");
+        return;
+      }
+
+      try {
+        const { imageData, details } = await readJsonBody(req);
+        const match = /^data:image\/png;base64,(.+)$/.exec(imageData || "");
+
+        if (!match) {
+          res.statusCode = 400;
+          res.end("Expected a PNG data URL");
           return;
         }
 
-        try {
-          const { imageData, details } = await readJsonBody(req);
-          const match = /^data:image\/png;base64,(.+)$/.exec(imageData || "");
-
-          if (!match) {
-            res.statusCode = 400;
-            res.end("Expected a PNG data URL");
-            return;
-          }
-
-          const imageBuffer = Buffer.from(match[1], "base64");
-          if (imageBuffer.byteLength > MAX_IMAGE_BYTES) {
-            res.statusCode = 413;
-            res.end("Image is too large");
-            return;
-          }
-
-          await fs.mkdir(OUTPUT_DIR, { recursive: true });
-          const filename = getTimestampedFilename();
-          await fs.writeFile(path.join(OUTPUT_DIR, filename), imageBuffer);
-
-          let detailsFilename = "";
-          if (details && typeof details === "object") {
-            detailsFilename = filename.replace(/\.png$/, ".json");
-            const metadata = {
-              name: String(details.name || "").slice(0, 200),
-              mobile: String(details.mobile || "").slice(0, 40),
-              email: String(details.email || "").slice(0, 200),
-              capturedAt: new Date().toISOString(),
-            };
-            await fs.writeFile(
-              path.join(OUTPUT_DIR, detailsFilename),
-              JSON.stringify(metadata, null, 2)
-            );
-          }
-
-          res.setHeader("Content-Type", "application/json");
-          res.end(
-            JSON.stringify({
-              filename,
-              path: path.join("output_images", filename),
-              details: detailsFilename
-                ? path.join("output_images", detailsFilename)
-                : null,
-            })
-          );
-        } catch (error) {
-          console.error("Could not save output image.", error);
-          res.statusCode = 500;
-          res.end("Could not save output image");
+        const imageBuffer = Buffer.from(match[1], "base64");
+        if (imageBuffer.byteLength > MAX_IMAGE_BYTES) {
+          res.statusCode = 413;
+          res.end("Image is too large");
+          return;
         }
-      });
-    },
-  };
+
+        await fs.mkdir(OUTPUT_DIR, { recursive: true });
+        const filename = await saveImage(imageBuffer);
+
+        let detailsFilename = "";
+        if (details && typeof details === "object") {
+          detailsFilename = filename.replace(/\.png$/, ".json");
+          const metadata = {
+            name: String(details.name || "").slice(0, 200),
+            mobile: String(details.mobile || "").slice(0, 40),
+            email: String(details.email || "").slice(0, 200),
+            capturedAt: new Date().toISOString(),
+          };
+          await fs.writeFile(
+            path.join(OUTPUT_DIR, detailsFilename),
+            JSON.stringify(metadata, null, 2)
+          );
+        }
+
+        const download = await downloads.create(filename).catch((error) => {
+          server.config.logger.warn(`Photo strip QR unavailable: ${error.message}`);
+          return null;
+        });
+
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            filename,
+            path: path.join("output_images", filename),
+            details: detailsFilename
+              ? path.join("output_images", detailsFilename)
+              : null,
+            download,
+          })
+        );
+      } catch (error) {
+        console.error("Could not save output image.", error);
+        res.statusCode = 500;
+        res.end("Could not save output image");
+      }
+    });
+  }
 }
 
 function runpodBackgroundRemoval({ RUNPOD_API_KEY, RUNPOD_ENDPOINT_ID }) {
@@ -174,6 +199,6 @@ function runpodBackgroundRemoval({ RUNPOD_API_KEY, RUNPOD_ENDPOINT_ID }) {
 }
 
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, process.cwd(), "RUNPOD_");
-  return { plugins: [react(), outputImageSaver(), runpodBackgroundRemoval(env)] };
+  const env = loadEnv(mode, process.cwd(), ["RUNPOD_", "STRIP_DOWNLOAD_HOST"]);
+  return { plugins: [react(), outputImageSaver(env.STRIP_DOWNLOAD_HOST), runpodBackgroundRemoval(env)] };
 });

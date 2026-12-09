@@ -118,20 +118,6 @@ function BrandHeader({ align = "center" }) {
   );
 }
 
-function CameraIcon() {
-  return (
-    <svg className="camera-icon" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-      <path
-        d="M10 20.5h9l4-6h18l4 6h9a4 4 0 0 1 4 4v23a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4v-23a4 4 0 0 1 4-4Z"
-        stroke="currentColor"
-        strokeWidth="3.2"
-        strokeLinejoin="round"
-      />
-      <circle cx="32" cy="35" r="10.5" stroke="currentColor" strokeWidth="3.2" />
-    </svg>
-  );
-}
-
 export default function App() {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
@@ -147,11 +133,10 @@ export default function App() {
   const [captures, setCaptures] = useState([]);
   const [previewIndex, setPreviewIndex] = useState(0);
   const [stripUrl, setStripUrl] = useState("");
-  const [progress, setProgress] = useState(0);
   const [countdown, setCountdown] = useState(null);
-  const [photoIndex, setPhotoIndex] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [saveNotice, setSaveNotice] = useState("");
+  const [stripDownload, setStripDownload] = useState(null);
 
   useEffect(() => {
     stripTemplateRef.current = new Image();
@@ -269,8 +254,6 @@ export default function App() {
     if (!cameraReady || sequenceRef.current) return;
 
     sequenceRef.current = true;
-    setProgress(0);
-    setPhotoIndex(0);
     setCountdown(3);
     setCameraError("");
     setStep("processing");
@@ -280,21 +263,18 @@ export default function App() {
       const frames = [];
 
       for (let index = 0; index < STRIP_COUNT; index += 1) {
-        setPhotoIndex(index);
-
         for (let value = 3; value >= 1; value -= 1) {
           setCountdown(value);
           await wait(720);
         }
 
-        setCountdown(null);
         const frame = captureVideoFrame(videoRef.current);
         if (!frame) {
           throw new Error("The camera frame was not ready.");
         }
 
         frames.push(frame);
-        setProgress(Math.round(((index + 1) / STRIP_COUNT) * 100));
+        setCountdown(null);
         await wait(430);
       }
 
@@ -308,7 +288,6 @@ export default function App() {
       setCameraError(error?.message || "Could not capture your photos.");
       setCaptures([]);
       setStripUrl("");
-      setProgress(0);
       setStep("capture");
     } finally {
       setCountdown(null);
@@ -320,7 +299,6 @@ export default function App() {
     setCaptures([]);
     setStripUrl("");
     setPreviewIndex(0);
-    setProgress(0);
     setSaveNotice("");
     setStep("capture");
   }
@@ -341,6 +319,9 @@ export default function App() {
       if (!response.ok) {
         throw new Error(await response.text());
       }
+
+      const { download } = await response.json();
+      setStripDownload(download ?? null);
     } catch (error) {
       console.warn("Could not save the photo strip.", error);
       setSaveNotice("Your strip is ready, but it could not be stored on the booth.");
@@ -357,22 +338,18 @@ export default function App() {
     setCaptures([]);
     setPreviewIndex(0);
     setStripUrl("");
-    setProgress(0);
     setSaveNotice("");
+    setStripDownload(null);
     setCameraError("");
   }
 
-  const showCaptureScreen = step === "capture" || step === "processing";
+  const isCapturing = step === "processing";
+  const showCaptureScreen = step === "capture" || isCapturing;
   const previewSource = captures[previewIndex] || captures[0];
 
   return (
     <div className={`app app-${step}`}>
-      <div className="garden-bg" aria-hidden="true">
-        <img className="bg-canopy" src="/theme/garden-canopy.png" alt="" draggable="false" />
-        <img className="bg-lady" src="/theme/garden-lady.png" alt="" draggable="false" />
-        <img className="bg-bottom" src="/theme/garden-bottom.png" alt="" draggable="false" />
-        <div className="bg-vignette" />
-      </div>
+      <div className="garden-bg" aria-hidden="true" />
 
       {step === "start" && (
         <main className="screen start-screen">
@@ -384,7 +361,7 @@ export default function App() {
               Photobooth
             </h1>
             <p className="start-tagline">Capture &bull; Create &bull; Get</p>
-            <button className="btn btn-gold start-button" type="button" onClick={() => setStep("details")}>
+            <button className="btn start-button" type="button" onClick={() => setStep("details")}>
               Start
             </button>
           </section>
@@ -437,7 +414,7 @@ export default function App() {
                 {errors.email && <small className="field-error">{errors.email}</small>}
               </label>
 
-              <button className="btn btn-gold continue-button" type="submit">
+              <button className="btn continue-button" type="submit">
                 Continue
               </button>
             </form>
@@ -446,13 +423,12 @@ export default function App() {
       )}
 
       {showCaptureScreen && (
-        <main
-          className={`screen capture-screen ${step === "processing" ? "screen-hidden" : ""}`.trim()}
-          aria-hidden={step === "processing"}
-        >
+        <main className="screen capture-screen">
           <BrandHeader />
           <section className="capture-content">
-            <h1>Take Your Photo</h1>
+            <div className="capture-heading">
+              <h1>Take Your Photo</h1>
+            </div>
 
             <div className="camera-frame">
               <span className="frame-corner corner-tl" />
@@ -467,7 +443,7 @@ export default function App() {
                     {cameraError ? (
                       <>
                         <p>{cameraError}</p>
-                        <button className="btn btn-outline small" type="button" onClick={startCamera}>
+                        <button className="btn small" type="button" onClick={startCamera}>
                           Retry camera
                         </button>
                       </>
@@ -477,51 +453,22 @@ export default function App() {
                   </div>
                 )}
               </div>
+
+              {isCapturing && countdown === null && <div className="capture-flash" aria-hidden="true" />}
+
+              <div className="camera-countdown" aria-live="polite" aria-atomic="true">
+                {countdown !== null && <span className="countdown-value" key={countdown}>{countdown}</span>}
+              </div>
             </div>
 
             <button
-              className="btn btn-gold capture-button"
+              className="btn capture-button"
               type="button"
-              disabled={!cameraReady}
+              disabled={!cameraReady || isCapturing}
               onClick={beginCaptureSequence}
             >
               Capture
             </button>
-          </section>
-        </main>
-      )}
-
-      {step === "processing" && (
-        <main className="screen processing-screen">
-          <BrandHeader />
-          <section className="processing-content">
-            <h1>Making Memories</h1>
-
-            <div className="progress-ring" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
-              <svg viewBox="0 0 240 240" aria-hidden="true">
-                <defs>
-                  <linearGradient id="ring-gradient" x1="0" y1="0" x2="1" y2="1">
-                    <stop offset="0%" stopColor="#fff3bf" />
-                    <stop offset="45%" stopColor="#f7cc70" />
-                    <stop offset="100%" stopColor="#e29a2b" />
-                  </linearGradient>
-                </defs>
-                <circle className="ring-track" cx="120" cy="120" r="101" />
-                <circle
-                  className="ring-progress"
-                  cx="120"
-                  cy="120"
-                  r="101"
-                  style={{ strokeDashoffset: 634.6 - (634.6 * progress) / 100 }}
-                />
-              </svg>
-
-              <div className="progress-center" aria-live="polite">
-                {countdown ? <span className="countdown-value">{countdown}</span> : <CameraIcon />}
-              </div>
-            </div>
-
-            <p className="processing-caption">Photo {Math.min(photoIndex + 1, STRIP_COUNT)} of {STRIP_COUNT}</p>
           </section>
         </main>
       )}
@@ -552,10 +499,10 @@ export default function App() {
             </div>
 
             <div className="preview-actions">
-              <button className="btn btn-outline" type="button" onClick={handleRetake}>
+              <button className="btn btn-secondary" type="button" onClick={handleRetake}>
                 Retake
               </button>
-              <button className="btn btn-gold" type="button" onClick={handleSubmit} disabled={submitting}>
+              <button className="btn" type="button" onClick={handleSubmit} disabled={submitting}>
                 {submitting ? "Submitting\u2026" : "Submit"}
               </button>
             </div>
@@ -578,12 +525,22 @@ export default function App() {
                 Strip is Ready!
               </h1>
 
+              {stripDownload ? (
+                <a className="result-download" href={stripDownload.url} aria-label="Download photo strip">
+                  <img src={stripDownload.qrCode} alt="" />
+                </a>
+              ) : (
+                <a className="result-download" href={stripUrl} download="photo-strip.png">
+                  Download photo strip
+                </a>
+              )}
+
               <div className="result-actions">
-                <button className="btn btn-outline" type="button" onClick={() => window.print()}>
-                  Print
+                <button className="btn" type="button" onClick={() => window.print()}>
+                  <img src="/theme/result-print.png" alt="Print" width={287} height={91} draggable="false" />
                 </button>
-                <button className="btn btn-gold" type="button" onClick={goHome}>
-                  Home
+                <button className="btn" type="button" onClick={goHome}>
+                  <img src="/theme/result-home.png" alt="Home" width={287} height={91} draggable="false" />
                 </button>
               </div>
 
