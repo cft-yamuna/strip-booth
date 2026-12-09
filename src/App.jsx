@@ -52,7 +52,68 @@ function drawCover(ctx, source, sourceWidth, sourceHeight, x, y, width, height) 
   ctx.drawImage(source, cropX, cropY, cropWidth, cropHeight, x, y, width, height);
 }
 
-function captureVideoFrame(video) {
+function hasDamagedCameraFrame(pixels, width, height) {
+  // The WB7022 can fill the lower part of a frame with one color.
+  const bottom = (height - 2) * width * 4;
+  const center = bottom + Math.floor(width / 2) * 4;
+  let flatRows = 0;
+
+  for (let y = height - 2; y >= 2; y -= 1) {
+    let flat = true;
+    for (let x = 4; x < width - 4; x += 1) {
+      const pixel = (y * width + x) * 4;
+      if (
+        Math.abs(pixels[pixel] - pixels[center]) > 8 ||
+        Math.abs(pixels[pixel + 1] - pixels[center + 1]) > 8 ||
+        Math.abs(pixels[pixel + 2] - pixels[center + 2]) > 8
+      ) {
+        flat = false;
+        break;
+      }
+    }
+    if (!flat) break;
+    flatRows += 1;
+  }
+
+  return flatRows >= height / 4 && flatRows <= height - 6;
+}
+
+function startCheckedPreview(video, output, onReady) {
+  const sample = document.createElement("canvas");
+  sample.width = 48;
+  sample.height = 36;
+  const sampleContext = sample.getContext("2d", { willReadFrequently: true });
+  const outputContext = output.getContext("2d", { alpha: false });
+  let callbackId = video.requestVideoFrameCallback(update);
+
+  function update(_now, metadata) {
+    callbackId = video.requestVideoFrameCallback(update);
+    if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+
+    const frame = new VideoFrame(video, { timestamp: Math.round(metadata.mediaTime * 1e6) });
+    try {
+      drawCover(sampleContext, frame, frame.displayWidth, frame.displayHeight, 0, 0, sample.width, sample.height);
+      const { data } = sampleContext.getImageData(0, 0, sample.width, sample.height);
+      if (hasDamagedCameraFrame(data, sample.width, sample.height)) return;
+
+      drawCover(outputContext, frame, frame.displayWidth, frame.displayHeight, 0, 0, output.width, output.height);
+      if (output.hidden) {
+        output.hidden = false;
+        onReady();
+      }
+    } finally {
+      frame.close();
+    }
+  }
+
+  return () => {
+    video.cancelVideoFrameCallback(callbackId);
+    output.hidden = true;
+  };
+}
+
+function captureVideoFrame(video, checkedPreview) {
+  if (checkedPreview && !checkedPreview.hidden) return checkedPreview.toDataURL("image/jpeg", 0.94);
   if (!video?.videoWidth || !video?.videoHeight) return null;
 
   const canvas = document.createElement("canvas");
@@ -120,6 +181,8 @@ function BrandHeader({ align = "center" }) {
 
 export default function App() {
   const videoRef = useRef(null);
+  const checkedPreviewRef = useRef(null);
+  const stopCheckedPreviewRef = useRef(null);
   const streamRef = useRef(null);
   const startingRef = useRef(false);
   const sequenceRef = useRef(false);
@@ -157,6 +220,8 @@ export default function App() {
 
   function stopStream() {
     if (!streamRef.current) return;
+    stopCheckedPreviewRef.current?.();
+    stopCheckedPreviewRef.current = null;
     streamRef.current.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
     if (videoRef.current) {
@@ -210,7 +275,17 @@ export default function App() {
         });
       }
 
-      setCameraReady(true);
+      const checkedPreview = checkedPreviewRef.current;
+      if (
+        checkedPreview &&
+        /\bWB7022\b/i.test(stream.getVideoTracks()[0]?.label ?? "") &&
+        typeof video.requestVideoFrameCallback === "function" &&
+        typeof VideoFrame === "function"
+      ) {
+        stopCheckedPreviewRef.current = startCheckedPreview(video, checkedPreview, () => setCameraReady(true));
+      } else {
+        setCameraReady(true);
+      }
     } catch (error) {
       console.warn("Could not start camera.", error);
       setCameraError(
@@ -269,7 +344,7 @@ export default function App() {
           await wait(720);
         }
 
-        const frame = captureVideoFrame(videoRef.current);
+        const frame = captureVideoFrame(videoRef.current, checkedPreviewRef.current);
         if (!frame) {
           throw new Error("The camera frame was not ready.");
         }
@@ -439,6 +514,7 @@ export default function App() {
 
               <div className="camera-window">
                 <video ref={videoRef} autoPlay playsInline muted />
+                <canvas ref={checkedPreviewRef} width={CAPTURE_WIDTH} height={CAPTURE_HEIGHT} hidden />
                 {!cameraReady && (
                   <div className="camera-placeholder">
                     {cameraError ? (
