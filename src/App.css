@@ -341,7 +341,7 @@ h1 {
   width: 100%;
   height: var(--field-height);
   min-height: calc(1em + 8px);
-  padding: 0 clamp(24px, 2vw, 46px);
+  padding: 0 clamp(40px, 3vw, 64px);
   color: #fff;
   background: #06343d;
   border: 4px solid #36c6e8;
