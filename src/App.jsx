@@ -1,42 +1,41 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import * as bodySegmentation from "@tensorflow-models/body-segmentation";
-import "@tensorflow/tfjs-backend-webgl";
+import React, { useEffect, useRef, useState } from "react";
 
-const POSE_WIDTH = 468;
-const POSE_HEIGHT = 702;
-const SHEET_WIDTH = 1200;
-const SHEET_HEIGHT = 1800;
-const FRAME_SRC = "/frame.png";
-const PERSON_SCALE = 1;
-const PERSON_BASELINE_DROP = 0.06;
-const FRAME_SHADOW_CROP = 64;
 const STRIP_COUNT = 3;
-const BG_REMOVAL_URL = "/api/remove-bg";
-const BACKGROUND_OPTIONS = [
-  { id: "bg-1", name: "Mountains", previewSrc: "/select1.png", src: "/bg1.png" },
-  { id: "bg-2", name: "Beach", previewSrc: "/select2.png", src: "/bg2.png" },
-  { id: "bg-3", name: "Desert", previewSrc: "/select3.png", src: "/bg3.png" },
-  { id: "bg-4", name: "Background 4", previewSrc: "/select4.png", src: "/bg4.png" },
-];
-const EMOJI_COUNT = 18;
-const AVAILABLE_EMOJIS = Array.from({ length: EMOJI_COUNT }, (_, index) => index + 1).map((number) => ({
-  id: String(number),
-  src: `/emojis/${number}.png`,
-  name: `Emoji ${number}`,
-}));
-const FIXED_EMOJI_POSITIONS = [
-  { x: 0.04, y: 0.5 },
-  { x: 0.96, y: 0.56 },
-  { x: 0.08, y: 0.88 },
+const CAPTURE_WIDTH = 1600;
+const CAPTURE_HEIGHT = 1200;
+const STRIP_TEMPLATE_SRC = "/theme/strip-template.png";
+const STRIP_TEMPLATE_WIDTH = 484;
+const STRIP_TEMPLATE_HEIGHT = 1596;
+const STRIP_SCALE = 2;
+const SAVE_URL = "/api/save-output-image";
+
+// Photo openings inside the strip template (template pixel coordinates).
+const STRIP_SLOTS = [
+  { x: 44, y: 214, width: 394, height: 392 },
+  { x: 44, y: 623, width: 394, height: 390 },
+  { x: 44, y: 1028, width: 394, height: 392 },
 ];
 
-function setCanvasCover(ctx, source, sourceWidth, sourceHeight, targetX, targetY, targetWidth, targetHeight) {
-  setCanvasCoverWithFocus(ctx, source, sourceWidth, sourceHeight, targetX, targetY, targetWidth, targetHeight, 0.5, 0.5);
+const EMPTY_DETAILS = { name: "", mobile: "", email: "" };
+
+function wait(milliseconds) {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, milliseconds);
+  });
 }
 
-function setCanvasCoverWithFocus(ctx, source, sourceWidth, sourceHeight, targetX, targetY, targetWidth, targetHeight, focusX = 0.5, focusY = 0.5) {
+function loadImage(source) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error("Could not load image."));
+    image.src = source;
+  });
+}
+
+function drawCover(ctx, source, sourceWidth, sourceHeight, x, y, width, height) {
   const sourceRatio = sourceWidth / sourceHeight;
-  const targetRatio = targetWidth / targetHeight;
+  const targetRatio = width / height;
   let cropWidth = sourceWidth;
   let cropHeight = sourceHeight;
   let cropX = 0;
@@ -44,314 +43,119 @@ function setCanvasCoverWithFocus(ctx, source, sourceWidth, sourceHeight, targetX
 
   if (sourceRatio > targetRatio) {
     cropWidth = sourceHeight * targetRatio;
-    cropX = (sourceWidth - cropWidth) * focusX;
+    cropX = (sourceWidth - cropWidth) / 2;
   } else {
     cropHeight = sourceWidth / targetRatio;
-    cropY = (sourceHeight - cropHeight) * focusY;
+    cropY = (sourceHeight - cropHeight) / 2;
   }
 
-  cropX = Math.max(0, Math.min(sourceWidth - cropWidth, cropX));
-  cropY = Math.max(0, Math.min(sourceHeight - cropHeight, cropY));
-
-  ctx.drawImage(source, cropX, cropY, cropWidth, cropHeight, targetX, targetY, targetWidth, targetHeight);
+  ctx.drawImage(source, cropX, cropY, cropWidth, cropHeight, x, y, width, height);
 }
 
-function setCanvasContain(ctx, source, sourceWidth, sourceHeight, targetX, targetY, targetWidth, targetHeight) {
-  const sourceRatio = sourceWidth / sourceHeight;
-  const targetRatio = targetWidth / targetHeight;
-  let drawWidth = targetWidth;
-  let drawHeight = targetHeight;
+function captureVideoFrame(video) {
+  if (!video?.videoWidth || !video?.videoHeight) return null;
 
-  if (sourceRatio > targetRatio) {
-    drawHeight = targetWidth / sourceRatio;
-  } else {
-    drawWidth = targetHeight * sourceRatio;
-  }
-
-  ctx.drawImage(
-    source,
-    targetX + (targetWidth - drawWidth) / 2,
-    targetY + (targetHeight - drawHeight) / 2,
-    drawWidth,
-    drawHeight
-  );
-}
-
-function drawFrameBackground(ctx, frameImage) {
-  const sourceWidth = Math.max(1, frameImage.naturalWidth - FRAME_SHADOW_CROP);
-  const sourceHeight = Math.max(1, frameImage.naturalHeight - FRAME_SHADOW_CROP);
-  ctx.drawImage(frameImage, 0, 0, sourceWidth, sourceHeight, 0, 0, SHEET_WIDTH, SHEET_HEIGHT);
-}
-
-function getSheetBoxes() {
-  const columns = 2;
-  const rows = STRIP_COUNT;
-  const stripWidth = SHEET_WIDTH / columns;
-  const stripSideMargin = 58;
-  const rowGap = 24;
-  const gridTop = 290;
-  const imageWidth = stripWidth - stripSideMargin * 2;
-  const imageHeight = 390;
-  const boxes = [];
-
-  for (let row = 0; row < rows; row += 1) {
-    for (let column = 0; column < columns; column += 1) {
-      boxes.push({
-        poseIndex: row,
-        x: column * stripWidth + stripSideMargin,
-        y: gridTop + row * (imageHeight + rowGap),
-        width: imageWidth,
-        height: imageHeight,
-      });
-    }
-  }
-
-  return boxes;
-}
-
-function drawEmojiAt(ctx, emojiImage, x, y, size) {
-  if (!emojiImage) return;
-
-  const imageWidth = emojiImage.naturalWidth || size;
-  const imageHeight = emojiImage.naturalHeight || size;
-  const ratio = imageWidth / imageHeight;
-  const drawWidth = ratio >= 1 ? size : size * ratio;
-  const drawHeight = ratio >= 1 ? size / ratio : size;
-
-  ctx.save();
-  ctx.shadowColor = "rgba(0, 0, 0, 0.2)";
-  ctx.shadowBlur = 6;
-  ctx.shadowOffsetY = 3;
-  ctx.drawImage(emojiImage, x - drawWidth / 2, y - drawHeight / 2, drawWidth, drawHeight);
-  ctx.restore();
-}
-
-function makePreviewUrl(sourceCanvas, ratio, focusY = 0.5) {
-  const width = 380;
-  const height = Math.round(width / ratio);
   const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = CAPTURE_WIDTH;
+  canvas.height = CAPTURE_HEIGHT;
+
   const ctx = canvas.getContext("2d");
-  setCanvasCoverWithFocus(ctx, sourceCanvas, sourceCanvas.width, sourceCanvas.height, 0, 0, width, height, 0.5, focusY);
+  drawCover(
+    ctx,
+    video,
+    video.videoWidth,
+    video.videoHeight,
+    0,
+    0,
+    CAPTURE_WIDTH,
+    CAPTURE_HEIGHT
+  );
+
+  return canvas.toDataURL("image/jpeg", 0.94);
+}
+
+async function composeStrip(captures) {
+  const template = await loadImage(STRIP_TEMPLATE_SRC);
+  const photos = await Promise.all(captures.map(loadImage));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = STRIP_TEMPLATE_WIDTH * STRIP_SCALE;
+  canvas.height = STRIP_TEMPLATE_HEIGHT * STRIP_SCALE;
+
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(template, 0, 0, canvas.width, canvas.height);
+
+  photos.forEach((photo, index) => {
+    const slot = STRIP_SLOTS[index];
+    if (!slot) return;
+
+    drawCover(
+      ctx,
+      photo,
+      photo.naturalWidth,
+      photo.naturalHeight,
+      slot.x * STRIP_SCALE,
+      slot.y * STRIP_SCALE,
+      slot.width * STRIP_SCALE,
+      slot.height * STRIP_SCALE
+    );
+  });
+
   return canvas.toDataURL("image/png");
 }
 
-function loadImageFromBlob(blob) {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(blob);
-    const image = new Image();
-
-    image.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve(image);
-    };
-    image.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error("Could not load processed image."));
-    };
-    image.src = url;
-  });
-}
-
-function drawBlackBackgroundReplacement(ctx, keyedCanvas, source, sourceWidth, sourceHeight, targetX, targetY, targetWidth, targetHeight) {
-  keyedCanvas.width = targetWidth;
-  keyedCanvas.height = targetHeight;
-
-  const keyedCtx = keyedCanvas.getContext("2d", { willReadFrequently: true });
-  keyedCtx.clearRect(0, 0, targetWidth, targetHeight);
-  setCanvasContain(keyedCtx, source, sourceWidth, sourceHeight, 0, 0, targetWidth, targetHeight);
-
-  const frame = keyedCtx.getImageData(0, 0, targetWidth, targetHeight);
-  const pixels = frame.data;
-  const subjectBounds = { left: targetWidth, right: 0, top: targetHeight, bottom: 0 };
-  const subjectScanHeight = Math.round(targetHeight * 0.82);
-
-  for (let index = 0; index < pixels.length; index += 4) {
-    const red = pixels[index];
-    const green = pixels[index + 1];
-    const blue = pixels[index + 2];
-    const brightness = (red + green + blue) / 3;
-    const colorSpread = Math.max(red, green, blue) - Math.min(red, green, blue);
-
-    if (brightness < 42 && colorSpread < 28) {
-      pixels[index + 3] = 0;
-    } else if (brightness < 72 && colorSpread < 34) {
-      pixels[index + 3] = Math.round(((brightness - 42) / 30) * 255);
-    }
-
-    if (pixels[index + 3] > 32) {
-      const pixel = index / 4;
-      const x = pixel % targetWidth;
-      const y = Math.floor(pixel / targetWidth);
-
-      if (y < subjectScanHeight) {
-        subjectBounds.left = Math.min(subjectBounds.left, x);
-        subjectBounds.right = Math.max(subjectBounds.right, x);
-        subjectBounds.top = Math.min(subjectBounds.top, y);
-        subjectBounds.bottom = Math.max(subjectBounds.bottom, y);
-      }
-    }
-  }
-
-  keyedCtx.putImageData(frame, 0, 0);
-  drawPositionedPerson(ctx, keyedCanvas, subjectBounds, targetX, targetY, targetWidth, targetHeight);
-}
-
-function drawPositionedPerson(ctx, keyedCanvas, subjectBounds, targetX, targetY, targetWidth, targetHeight) {
-  let offsetX = 0;
-  let offsetY = targetHeight * PERSON_BASELINE_DROP;
-
-  if (subjectBounds.left <= subjectBounds.right) {
-    const subjectCenterX = (subjectBounds.left + subjectBounds.right) / 2;
-
-    offsetX = targetWidth / 2 - subjectCenterX;
-    offsetY += targetHeight - subjectBounds.bottom;
-    offsetX = Math.max(-targetWidth * 0.18, Math.min(targetWidth * 0.18, offsetX));
-    offsetY = Math.max(-targetHeight * 0.18, Math.min(targetHeight * 0.24, offsetY));
-  }
-
-  const scaledWidth = targetWidth * PERSON_SCALE;
-  const scaledHeight = targetHeight * PERSON_SCALE;
-  ctx.drawImage(
-    keyedCanvas,
-    targetX + offsetX - (scaledWidth - targetWidth) / 2,
-    targetY + offsetY - (scaledHeight - targetHeight) / 2,
-    scaledWidth,
-    scaledHeight
+function BrandHeader({ align = "center" }) {
+  return (
+    <div className={`brand-layer brand-${align}`} aria-hidden="true">
+      <img className="brand-bcg" src="/theme/bcg-logo.png" alt="" draggable="false" />
+      <img
+        className="brand-garden"
+        src="/theme/garden-logo.png"
+        alt="Garden After Dark"
+        draggable="false"
+      />
+    </div>
   );
 }
 
-function drawProcessedPerson(ctx, keyedCanvas, image, targetX, targetY, targetWidth, targetHeight) {
-  keyedCanvas.width = targetWidth;
-  keyedCanvas.height = targetHeight;
-
-  const keyedCtx = keyedCanvas.getContext("2d", { willReadFrequently: true });
-  keyedCtx.clearRect(0, 0, targetWidth, targetHeight);
-  keyedCtx.drawImage(image, 0, 0, targetWidth, targetHeight);
-
-  const frame = keyedCtx.getImageData(0, 0, targetWidth, targetHeight);
-  const pixels = frame.data;
-  const subjectBounds = { left: targetWidth, right: 0, top: targetHeight, bottom: 0 };
-
-  for (let index = 0; index < pixels.length; index += 4) {
-    if (pixels[index + 3] > 32) {
-      const pixel = index / 4;
-      const x = pixel % targetWidth;
-      const y = Math.floor(pixel / targetWidth);
-      subjectBounds.left = Math.min(subjectBounds.left, x);
-      subjectBounds.right = Math.max(subjectBounds.right, x);
-      subjectBounds.top = Math.min(subjectBounds.top, y);
-      subjectBounds.bottom = Math.max(subjectBounds.bottom, y);
-    }
-  }
-
-  drawPositionedPerson(ctx, keyedCanvas, subjectBounds, targetX, targetY, targetWidth, targetHeight);
-}
-
-async function drawSegmentedPerson(ctx, segmenter, keyedCanvas, source, sourceWidth, sourceHeight, targetX, targetY, targetWidth, targetHeight) {
-  keyedCanvas.width = targetWidth;
-  keyedCanvas.height = targetHeight;
-
-  const keyedCtx = keyedCanvas.getContext("2d", { willReadFrequently: true });
-  keyedCtx.clearRect(0, 0, targetWidth, targetHeight);
-  setCanvasContain(keyedCtx, source, sourceWidth, sourceHeight, 0, 0, targetWidth, targetHeight);
-
-  const segmentations = await segmenter.segmentPeople(keyedCanvas, {
-    flipHorizontal: false,
-    multiSegmentation: false,
-    segmentBodyParts: false,
-  });
-
-  if (!segmentations.length) {
-    drawBlackBackgroundReplacement(ctx, keyedCanvas, source, sourceWidth, sourceHeight, targetX, targetY, targetWidth, targetHeight);
-    return;
-  }
-
-  const mask = await bodySegmentation.toBinaryMask(
-    segmentations,
-    { r: 255, g: 255, b: 255, a: 255 },
-    { r: 0, g: 0, b: 0, a: 0 },
-    false,
-    0.45
+function CameraIcon() {
+  return (
+    <svg className="camera-icon" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+      <path
+        d="M10 20.5h9l4-6h18l4 6h9a4 4 0 0 1 4 4v23a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4v-23a4 4 0 0 1 4-4Z"
+        stroke="currentColor"
+        strokeWidth="3.2"
+        strokeLinejoin="round"
+      />
+      <circle cx="32" cy="35" r="10.5" stroke="currentColor" strokeWidth="3.2" />
+    </svg>
   );
-  const frame = keyedCtx.getImageData(0, 0, targetWidth, targetHeight);
-  const framePixels = frame.data;
-  const maskPixels = mask.data;
-  const subjectBounds = { left: targetWidth, right: 0, top: targetHeight, bottom: 0 };
-
-  for (let index = 0; index < framePixels.length; index += 4) {
-    const alpha = maskPixels[index + 3];
-    framePixels[index + 3] = alpha;
-
-    if (alpha > 32) {
-      const pixel = index / 4;
-      const x = pixel % targetWidth;
-      const y = Math.floor(pixel / targetWidth);
-      subjectBounds.left = Math.min(subjectBounds.left, x);
-      subjectBounds.right = Math.max(subjectBounds.right, x);
-      subjectBounds.top = Math.min(subjectBounds.top, y);
-      subjectBounds.bottom = Math.max(subjectBounds.bottom, y);
-    }
-  }
-
-  keyedCtx.putImageData(frame, 0, 0);
-  drawPositionedPerson(ctx, keyedCanvas, subjectBounds, targetX, targetY, targetWidth, targetHeight);
 }
 
 export default function App() {
   const videoRef = useRef(null);
-  const canvasRef = useRef(null);
   const streamRef = useRef(null);
-  const keyedCanvasRef = useRef(document.createElement("canvas"));
-  const backgroundImageRef = useRef(null);
-  const frameImageRef = useRef(null);
-  const emojiImagesRef = useRef({});
-  const segmenterRef = useRef(null);
-  const segmenterLoadingRef = useRef(null);
-  const imageBoxesRef = useRef([]);
+  const startingRef = useRef(false);
+  const sequenceRef = useRef(false);
+  const stripTemplateRef = useRef(null);
 
-  const [step, setStep] = useState(() => {
-    const savedStep = sessionStorage.getItem("photoBoothStep");
-    return savedStep === "strip" ? "background" : savedStep || "background";
-  });
-  const [status, setStatus] = useState({ message: "Select a background", type: "" });
-  const [cameras, setCameras] = useState([]);
-  const [selectedDevice, setSelectedDevice] = useState("");
-  const [selectedBackground, setSelectedBackground] = useState(BACKGROUND_OPTIONS[0]);
+  const [step, setStep] = useState("start");
+  const [details, setDetails] = useState(EMPTY_DETAILS);
+  const [errors, setErrors] = useState({});
   const [cameraReady, setCameraReady] = useState(false);
-  const [isCapturingSequence, setIsCapturingSequence] = useState(false);
-  const [isProcessingCaptures, setIsProcessingCaptures] = useState(false);
+  const [cameraError, setCameraError] = useState("");
+  const [captures, setCaptures] = useState([]);
+  const [previewIndex, setPreviewIndex] = useState(0);
+  const [stripUrl, setStripUrl] = useState("");
+  const [progress, setProgress] = useState(0);
   const [countdown, setCountdown] = useState(null);
-  const [poses, setPoses] = useState([]);
-  const [activeEmoji, setActiveEmoji] = useState(AVAILABLE_EMOJIS[0]);
-  const [emojiPlacements, setEmojiPlacements] = useState([]);
-  const [sheetUrl, setSheetUrl] = useState("");
-
-  const captureLabel = useMemo(() => {
-    if (isProcessingCaptures) return "Preparing...";
-    if (isCapturingSequence) return "Capturing...";
-    return "Capture";
-  }, [isCapturingSequence, isProcessingCaptures]);
-  const selectedBackgroundIndex = BACKGROUND_OPTIONS.findIndex((option) => option.id === selectedBackground.id);
-  const carouselBackgrounds = BACKGROUND_OPTIONS.map((_, index) => BACKGROUND_OPTIONS[(selectedBackgroundIndex + index) % BACKGROUND_OPTIONS.length]);
-  const capturePreviewBox = getSheetBoxes()[0];
-  const capturePreviewRatioValue = capturePreviewBox ? capturePreviewBox.width / capturePreviewBox.height : 2 / 3;
-  const capturePreviewRatio = capturePreviewBox ? `${capturePreviewBox.width} / ${capturePreviewBox.height}` : "2 / 3";
+  const [photoIndex, setPhotoIndex] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [saveNotice, setSaveNotice] = useState("");
 
   useEffect(() => {
-    const frame = new Image();
-    frame.src = FRAME_SRC;
-    frameImageRef.current = frame;
-
-    emojiImagesRef.current = AVAILABLE_EMOJIS.reduce((images, emoji) => {
-      const image = new Image();
-      image.src = emoji.src;
-      images[emoji.id] = image;
-      return images;
-    }, {});
-
-    listCameras();
+    stripTemplateRef.current = new Image();
+    stripTemplateRef.current.src = STRIP_TEMPLATE_SRC;
 
     return () => {
       stopStream();
@@ -359,537 +163,442 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const image = new Image();
-    image.src = selectedBackground.src;
-    backgroundImageRef.current = image;
-  }, [selectedBackground]);
-
-  useEffect(() => {
-    if (step === "capture") {
+    if (step === "capture" || step === "processing") {
       startCamera();
-      return;
+    } else {
+      stopStream();
     }
-
-    stopStream();
   }, [step]);
-
-  useEffect(() => {
-    sessionStorage.setItem("photoBoothStep", step);
-  }, [step]);
-
-  async function getSegmenter() {
-    if (segmenterRef.current) return segmenterRef.current;
-    if (segmenterLoadingRef.current) return segmenterLoadingRef.current;
-
-    updateStatus("Loading person mask");
-    segmenterLoadingRef.current = bodySegmentation
-      .createSegmenter(bodySegmentation.SupportedModels.MediaPipeSelfieSegmentation, {
-        runtime: "mediapipe",
-        modelType: "general",
-        solutionPath: "https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation",
-      })
-      .then((segmenter) => {
-        segmenterRef.current = segmenter;
-        return segmenter;
-      })
-      .catch((error) => {
-        console.warn("MediaPipe segmentation failed, using black key fallback.", error);
-        segmenterLoadingRef.current = null;
-        updateStatus("Person mask unavailable, using fallback", "error");
-        return null;
-      });
-
-    return segmenterLoadingRef.current;
-  }
-
-  function updateStatus(message, type = "") {
-    setStatus({ message, type });
-  }
 
   function stopStream() {
     if (!streamRef.current) return;
     streamRef.current.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
     setCameraReady(false);
   }
 
-  async function listCameras() {
-    if (!navigator.mediaDevices?.enumerateDevices) return;
+  async function startCamera() {
+    if (streamRef.current || startingRef.current) return;
 
-    const devices = await navigator.mediaDevices.enumerateDevices();
-    const videoInputs = devices.filter((device) => device.kind === "videoinput");
-    setCameras(videoInputs);
-  }
-
-  async function startCamera(deviceId = selectedDevice) {
     if (!navigator.mediaDevices?.getUserMedia) {
-      updateStatus("Camera access is not supported in this browser", "error");
+      setCameraError("Camera access is not supported in this browser.");
       return;
     }
 
-    stopStream();
-    updateStatus("Starting camera");
-
-    const constraints = {
-      video: deviceId
-        ? { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
-        : { width: { ideal: 1920 }, height: { ideal: 1080 } },
-      audio: false,
-    };
+    startingRef.current = true;
+    setCameraError("");
+    setCameraReady(false);
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
-      streamRef.current = stream;
-      videoRef.current.srcObject = stream;
-      await videoRef.current.play();
-      await listCameras();
-      setCameraReady(true);
-      updateStatus(`Capture ${STRIP_COUNT} photos`, "ready");
-    } catch (error) {
-      setCameraReady(false);
-      updateStatus(error.message || "Could not start camera", "error");
-    }
-  }
-
-  async function handleDeviceChange(event) {
-    const deviceId = event.target.value;
-    setSelectedDevice(deviceId);
-    await startCamera(deviceId);
-  }
-
-  async function ensureImageLoaded(image, message) {
-    if (!image) return false;
-    if (image.complete && image.naturalWidth) return true;
-
-    updateStatus(message);
-    try {
-      await image.decode();
-      return Boolean(image.naturalWidth);
-    } catch {
-      return false;
-    }
-  }
-
-  async function makePoseCanvas(sourceCanvas) {
-    const backgroundLoaded = await ensureImageLoaded(backgroundImageRef.current, "Loading background");
-    if (!backgroundLoaded) {
-      updateStatus("Could not load selected background", "error");
-      return null;
-    }
-
-    const width = sourceCanvas.width;
-    const height = sourceCanvas.height;
-    const poseCanvas = document.createElement("canvas");
-    poseCanvas.width = width;
-    poseCanvas.height = height;
-
-    const ctx = poseCanvas.getContext("2d");
-    const backgroundImage = backgroundImageRef.current;
-    setCanvasCover(ctx, backgroundImage, backgroundImage.naturalWidth, backgroundImage.naturalHeight, 0, 0, poseCanvas.width, poseCanvas.height);
-
-    const processedByRunpod = await drawRunpodBackgroundRemoval(ctx, sourceCanvas, width, height);
-    if (processedByRunpod) {
-      console.info("[bg-removal] Using Runpod result");
-      return poseCanvas;
-    }
-
-    console.info("[bg-removal] Using MediaPipe browser fallback");
-
-    const segmenter = await getSegmenter();
-    const fallbackCanvas = document.createElement("canvas");
-    if (segmenter) {
-      await drawSegmentedPerson(ctx, segmenter, fallbackCanvas, sourceCanvas, width, height, 0, 0, poseCanvas.width, poseCanvas.height);
-    } else {
-      drawBlackBackgroundReplacement(ctx, fallbackCanvas, sourceCanvas, width, height, 0, 0, poseCanvas.width, poseCanvas.height);
-    }
-
-    return poseCanvas;
-  }
-
-  async function drawRunpodBackgroundRemoval(ctx, sourceCanvas, width, height) {
-    try {
-      console.info("[bg-removal] Sending frame to Runpod");
-      updateStatus("Removing background");
-
-      const response = await fetch(BG_REMOVAL_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ imageData: sourceCanvas.toDataURL("image/png") }),
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: "user",
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+        },
+        audio: false,
       });
 
-      if (!response.ok) {
-        throw new Error(await response.text());
-      }
+      streamRef.current = stream;
 
-      const processedImage = await loadImageFromBlob(await response.blob());
-      drawProcessedPerson(ctx, keyedCanvasRef.current, processedImage, 0, 0, width, height);
-      console.info("[bg-removal] Runpod completed successfully");
-      return true;
-    } catch (error) {
-      console.warn("Runpod background removal failed, using browser fallback.", error);
-      updateStatus("Runpod unavailable, using browser fallback", "error");
-      return false;
-    }
-  }
-
-  function wait(milliseconds) {
-    return new Promise((resolve) => {
-      window.setTimeout(resolve, milliseconds);
-    });
-  }
-
-  async function drawSheet(nextPoses = poses, nextPlacements = emojiPlacements) {
-    const canvas = canvasRef.current;
-    canvas.width = SHEET_WIDTH;
-    canvas.height = SHEET_HEIGHT;
-
-    const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, SHEET_WIDTH, SHEET_HEIGHT);
-
-    const frameLoaded = await ensureImageLoaded(frameImageRef.current, "Loading strip frame");
-    if (frameLoaded) {
-      drawFrameBackground(ctx, frameImageRef.current);
-    }
-
-    const boxes = getSheetBoxes();
-    imageBoxesRef.current = boxes;
-
-    boxes.forEach((box) => {
-      const pose = nextPoses[box.poseIndex];
-      if (!pose) return;
-
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(box.x - 4, box.y - 4, box.width + 8, box.height + 8);
-      setCanvasCoverWithFocus(
-        ctx,
-        pose.baseCanvas,
-        pose.baseCanvas.width,
-        pose.baseCanvas.height,
-        box.x,
-        box.y,
-        box.width,
-        box.height,
-        0.5,
-        0.5
-      );
-    });
-
-    boxes.forEach((box) => {
-      const placement = nextPlacements[box.poseIndex];
-      if (!placement) return;
-      const emojiImage = emojiImagesRef.current[placement.emoji.id];
-
-      drawEmojiAt(
-        ctx,
-        emojiImage,
-        box.x + box.width * placement.x,
-        box.y + box.height * placement.y,
-        box.width * 0.28
-      );
-    });
-
-    const dataUrl = canvas.toDataURL("image/png");
-    setSheetUrl(dataUrl);
-    updateStatus("Preview ready", "ready");
-    return dataUrl;
-  }
-
-  function resetProject(nextStep = "background") {
-    setPoses([]);
-    setEmojiPlacements([]);
-    setSheetUrl("");
-    setStep(nextStep);
-    updateStatus(nextStep === "background" ? "Select a background" : `Capture ${STRIP_COUNT} photos`, "ready");
-  }
-
-  function chooseBackground(option) {
-    setSelectedBackground(option);
-    setSheetUrl("");
-  }
-
-  function chooseNextBackground() {
-    setSelectedBackground(BACKGROUND_OPTIONS[(selectedBackgroundIndex + 1) % BACKGROUND_OPTIONS.length]);
-    setSheetUrl("");
-  }
-
-  function goToCapture() {
-    setPoses([]);
-    setEmojiPlacements(Array(STRIP_COUNT).fill(null));
-    setSheetUrl("");
-    setSelectedDevice("");
-    setStep("capture");
-  }
-
-  async function goToEdit() {
-    await drawSheet(poses, emojiPlacements);
-    setStep("edit");
-  }
-
-  function captureCurrentFrame() {
-    const video = videoRef.current;
-    if (!video.videoWidth || !video.videoHeight) {
-      updateStatus("Camera frame is not ready yet", "error");
-      return null;
-    }
-
-    const frameCanvas = document.createElement("canvas");
-    frameCanvas.width = video.videoWidth;
-    frameCanvas.height = video.videoHeight;
-    frameCanvas.getContext("2d").drawImage(video, 0, 0, frameCanvas.width, frameCanvas.height);
-    return frameCanvas;
-  }
-
-  async function processCapturedFrame(frameCanvas) {
-    updateStatus("Adding background");
-    const poseCanvas = await makePoseCanvas(frameCanvas);
-    if (!poseCanvas) {
-      updateStatus("Could not process captured photo", "error");
-      return null;
-    }
-
-    return {
-      id: crypto.randomUUID(),
-      url: poseCanvas.toDataURL("image/png"),
-      previewUrl: makePreviewUrl(poseCanvas, capturePreviewRatioValue, 0.5),
-      baseCanvas: poseCanvas,
-    };
-  }
-
-  async function captureImage() {
-    if (isCapturingSequence) return;
-
-    if (!cameraReady) {
-      updateStatus("Camera frame is not ready yet", "error");
-      return;
-    }
-
-    setIsCapturingSequence(true);
-    setIsProcessingCaptures(false);
-
-    try {
-      const processingTasks = [];
-
-      for (let photoIndex = 0; photoIndex < STRIP_COUNT; photoIndex += 1) {
-        for (let value = 3; value >= 1; value -= 1) {
-          setCountdown(value);
-          updateStatus(`Photo ${photoIndex + 1} in ${value}`);
-          await wait(1000);
-        }
-
-        setCountdown(null);
-        const frameCanvas = captureCurrentFrame();
-        if (!frameCanvas) return;
-
-        console.info(`[capture] Photo ${photoIndex + 1} frame captured; processing in background`);
-        processingTasks.push(processCapturedFrame(frameCanvas));
-        updateStatus(`Photo ${photoIndex + 1} captured`, "ready");
-        await wait(350);
-      }
-
-      setIsCapturingSequence(false);
-      setIsProcessingCaptures(true);
-      updateStatus("Preparing final output");
-      const processedPoses = (await Promise.all(processingTasks)).filter(Boolean);
-      if (processedPoses.length !== STRIP_COUNT) {
-        updateStatus("Some photos could not be processed", "error");
+      const video = videoRef.current;
+      if (!video) {
+        stopStream();
         return;
       }
 
-      const nextPlacements = Array(STRIP_COUNT).fill(null);
-      setPoses(processedPoses);
-      setEmojiPlacements(nextPlacements);
-      await drawSheet(processedPoses, nextPlacements);
-      setStep("edit");
+      video.srcObject = stream;
+      await video.play().catch(() => {});
+
+      if (!video.videoWidth) {
+        await new Promise((resolve) => {
+          const done = () => {
+            video.removeEventListener("loadedmetadata", done);
+            resolve();
+          };
+          video.addEventListener("loadedmetadata", done);
+          window.setTimeout(done, 3000);
+        });
+      }
+
+      setCameraReady(true);
+    } catch (error) {
+      console.warn("Could not start camera.", error);
+      setCameraError(
+        error?.name === "NotAllowedError"
+          ? "Camera permission was denied. Allow camera access and retry."
+          : error?.message || "Could not start the camera."
+      );
+      setCameraReady(false);
+    } finally {
+      startingRef.current = false;
+    }
+  }
+
+  function updateDetail(field, value) {
+    setDetails((current) => ({ ...current, [field]: value }));
+    setErrors((current) => ({ ...current, [field]: "" }));
+  }
+
+  function handleContinue(event) {
+    event.preventDefault();
+
+    const nextErrors = {};
+    const mobileDigits = details.mobile.replace(/\D/g, "");
+
+    if (!details.name.trim()) {
+      nextErrors.name = "Please enter your name.";
+    }
+    if (mobileDigits.length < 7 || mobileDigits.length > 15) {
+      nextErrors.mobile = "Please enter a valid mobile number.";
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(details.email.trim())) {
+      nextErrors.email = "Please enter a valid email address.";
+    }
+
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
+
+    setStep("capture");
+  }
+
+  async function beginCaptureSequence() {
+    if (!cameraReady || sequenceRef.current) return;
+
+    sequenceRef.current = true;
+    setProgress(0);
+    setPhotoIndex(0);
+    setCountdown(3);
+    setCameraError("");
+    setStep("processing");
+
+    try {
+      await wait(400);
+      const frames = [];
+
+      for (let index = 0; index < STRIP_COUNT; index += 1) {
+        setPhotoIndex(index);
+
+        for (let value = 3; value >= 1; value -= 1) {
+          setCountdown(value);
+          await wait(720);
+        }
+
+        setCountdown(null);
+        const frame = captureVideoFrame(videoRef.current);
+        if (!frame) {
+          throw new Error("The camera frame was not ready.");
+        }
+
+        frames.push(frame);
+        setProgress(Math.round(((index + 1) / STRIP_COUNT) * 100));
+        await wait(430);
+      }
+
+      const strip = await composeStrip(frames);
+      setCaptures(frames);
+      setPreviewIndex(0);
+      setStripUrl(strip);
+      setStep("preview");
+    } catch (error) {
+      console.error("Photo capture failed.", error);
+      setCameraError(error?.message || "Could not capture your photos.");
+      setCaptures([]);
+      setStripUrl("");
+      setProgress(0);
+      setStep("capture");
     } finally {
       setCountdown(null);
-      setIsCapturingSequence(false);
-      setIsProcessingCaptures(false);
+      sequenceRef.current = false;
     }
   }
 
-  async function placeEmoji(event) {
-    if (!sheetUrl || !activeEmoji) return;
-
-    const rect = event.currentTarget.getBoundingClientRect();
-    const sheetX = ((event.clientX - rect.left) / rect.width) * (SHEET_WIDTH / 2);
-    const sheetY = ((event.clientY - rect.top) / rect.height) * SHEET_HEIGHT;
-    const box = imageBoxesRef.current.find(
-      (candidate) =>
-        sheetX >= candidate.x &&
-        sheetX <= candidate.x + candidate.width &&
-        sheetY >= candidate.y &&
-        sheetY <= candidate.y + candidate.height
-    );
-
-    if (!box) {
-      updateStatus("Click inside a captured photo to place the emoji", "error");
-      return;
-    }
-
-    const nextPlacements = [...emojiPlacements];
-    nextPlacements[box.poseIndex] = {
-      emoji: activeEmoji,
-      x: Math.max(0, Math.min(1, (sheetX - box.x) / box.width)),
-      y: Math.max(0, Math.min(1, (sheetY - box.y) / box.height)),
-    };
-
-    setEmojiPlacements(nextPlacements);
-    await drawSheet(poses, nextPlacements);
+  function handleRetake() {
+    setCaptures([]);
+    setStripUrl("");
+    setPreviewIndex(0);
+    setProgress(0);
+    setSaveNotice("");
+    setStep("capture");
   }
 
-  async function selectEmojiForFixedSlot(emoji) {
-    const existingIndex = emojiPlacements.findIndex((placement) => placement?.emoji.id === emoji.id);
-    const nextPlacements = [...emojiPlacements];
+  async function handleSubmit() {
+    if (!stripUrl || submitting) return;
 
-    if (existingIndex >= 0) {
-      nextPlacements[existingIndex] = null;
-    } else {
-      const emptyIndex = nextPlacements.findIndex((placement, index) => index < STRIP_COUNT && !placement);
-      const targetIndex = emptyIndex >= 0 ? emptyIndex : STRIP_COUNT - 1;
-      nextPlacements[targetIndex] = {
-        emoji,
-        ...FIXED_EMOJI_POSITIONS[targetIndex],
-      };
-    }
+    setSubmitting(true);
+    setSaveNotice("");
 
-    setActiveEmoji(emoji);
-    setEmojiPlacements(nextPlacements);
-    await drawSheet(poses, nextPlacements);
-  }
-
-  async function saveSheetLocally() {
     try {
-      updateStatus("Saving final image");
-      const response = await fetch("/api/save-output-image", {
+      const response = await fetch(SAVE_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ imageData: sheetUrl }),
+        body: JSON.stringify({ imageData: stripUrl, details }),
       });
 
       if (!response.ok) {
         throw new Error(await response.text());
       }
-
-      updateStatus("Final image saved", "ready");
-      return true;
     } catch (error) {
-      console.warn("Could not save final image.", error);
-      updateStatus("Could not save final image", "error");
-      return false;
+      console.warn("Could not save the photo strip.", error);
+      setSaveNotice("Your strip is ready, but it could not be stored on the booth.");
+    } finally {
+      setSubmitting(false);
+      setStep("result");
     }
   }
 
-  async function printSheet() {
-    if (!sheetUrl) return;
-
-    const saved = await saveSheetLocally();
-    if (!saved) return;
-
-    window.print();
+  function goHome() {
+    setStep("start");
+    setDetails(EMPTY_DETAILS);
+    setErrors({});
+    setCaptures([]);
+    setPreviewIndex(0);
+    setStripUrl("");
+    setProgress(0);
+    setSaveNotice("");
+    setCameraError("");
   }
 
+  const showCaptureScreen = step === "capture" || step === "processing";
+  const previewSource = captures[previewIndex] || captures[0];
+
   return (
-    <div className="app">
-      {step === "background" && (
-        <main className="background-selection-screen">
-          <section className="background-chooser">
-            <h2>
-              Choose your <span>background</span>
-            </h2>
-            <div className="background-carousel" aria-label="Background choices">
-              {carouselBackgrounds.map((option, index) => (
+    <div className={`app app-${step}`}>
+      <div className="garden-bg" aria-hidden="true">
+        <img className="bg-canopy" src="/theme/garden-canopy.png" alt="" draggable="false" />
+        <img className="bg-lady" src="/theme/garden-lady.png" alt="" draggable="false" />
+        <img className="bg-bottom" src="/theme/garden-bottom.png" alt="" draggable="false" />
+        <div className="bg-vignette" />
+      </div>
+
+      {step === "start" && (
+        <main className="screen start-screen">
+          <BrandHeader align="start" />
+          <section className="start-copy">
+            <h1>
+              Strip
+              <br />
+              Photobooth
+            </h1>
+            <p className="start-tagline">Capture &bull; Create &bull; Get</p>
+            <button className="btn btn-gold start-button" type="button" onClick={() => setStep("details")}>
+              Start
+            </button>
+          </section>
+        </main>
+      )}
+
+      {step === "details" && (
+        <main className="screen details-screen">
+          <BrandHeader />
+          <section className="details-content">
+            <h1>Let&rsquo;s Get Started</h1>
+            <p className="details-subtitle">Enter your details to begin.</p>
+
+            <form className="details-form" onSubmit={handleContinue} noValidate>
+              <label className="field">
+                <span>Your name</span>
+                <input
+                  type="text"
+                  value={details.name}
+                  onChange={(event) => updateDetail("name", event.target.value)}
+                  autoComplete="name"
+                  autoCapitalize="words"
+                  aria-invalid={Boolean(errors.name)}
+                />
+                {errors.name && <small className="field-error">{errors.name}</small>}
+              </label>
+
+              <label className="field">
+                <span>Mobile number</span>
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  value={details.mobile}
+                  onChange={(event) => updateDetail("mobile", event.target.value)}
+                  autoComplete="tel"
+                  aria-invalid={Boolean(errors.mobile)}
+                />
+                {errors.mobile && <small className="field-error">{errors.mobile}</small>}
+              </label>
+
+              <label className="field">
+                <span>Email address</span>
+                <input
+                  type="email"
+                  value={details.email}
+                  onChange={(event) => updateDetail("email", event.target.value)}
+                  autoComplete="email"
+                  aria-invalid={Boolean(errors.email)}
+                />
+                {errors.email && <small className="field-error">{errors.email}</small>}
+              </label>
+
+              <button className="btn btn-gold continue-button" type="submit">
+                Continue
+              </button>
+            </form>
+          </section>
+        </main>
+      )}
+
+      {showCaptureScreen && (
+        <main
+          className={`screen capture-screen ${step === "processing" ? "screen-hidden" : ""}`.trim()}
+          aria-hidden={step === "processing"}
+        >
+          <BrandHeader />
+          <section className="capture-content">
+            <h1>Take Your Photo</h1>
+
+            <div className="camera-frame">
+              <span className="frame-corner corner-tl" />
+              <span className="frame-corner corner-tr" />
+              <span className="frame-corner corner-bl" />
+              <span className="frame-corner corner-br" />
+
+              <div className="camera-window">
+                <video ref={videoRef} autoPlay playsInline muted />
+                {!cameraReady && (
+                  <div className="camera-placeholder">
+                    {cameraError ? (
+                      <>
+                        <p>{cameraError}</p>
+                        <button className="btn btn-outline small" type="button" onClick={startCamera}>
+                          Retry camera
+                        </button>
+                      </>
+                    ) : (
+                      <p>Starting camera&hellip;</p>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <button
+              className="btn btn-gold capture-button"
+              type="button"
+              disabled={!cameraReady}
+              onClick={beginCaptureSequence}
+            >
+              Capture
+            </button>
+          </section>
+        </main>
+      )}
+
+      {step === "processing" && (
+        <main className="screen processing-screen">
+          <BrandHeader />
+          <section className="processing-content">
+            <h1>Making Memories</h1>
+
+            <div className="progress-ring" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
+              <svg viewBox="0 0 240 240" aria-hidden="true">
+                <defs>
+                  <linearGradient id="ring-gradient" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stopColor="#fff3bf" />
+                    <stop offset="45%" stopColor="#f7cc70" />
+                    <stop offset="100%" stopColor="#e29a2b" />
+                  </linearGradient>
+                </defs>
+                <circle className="ring-track" cx="120" cy="120" r="101" />
+                <circle
+                  className="ring-progress"
+                  cx="120"
+                  cy="120"
+                  r="101"
+                  style={{ strokeDashoffset: 634.6 - (634.6 * progress) / 100 }}
+                />
+              </svg>
+
+              <div className="progress-center" aria-live="polite">
+                {countdown ? <span className="countdown-value">{countdown}</span> : <CameraIcon />}
+              </div>
+            </div>
+
+            <p className="processing-caption">Photo {Math.min(photoIndex + 1, STRIP_COUNT)} of {STRIP_COUNT}</p>
+          </section>
+        </main>
+      )}
+
+      {step === "preview" && previewSource && (
+        <main className="screen preview-screen">
+          <BrandHeader />
+          <section className="preview-content">
+            <h1>Preview Your Photo</h1>
+
+            <div className="preview-photo">
+              <img src={previewSource} alt={`Captured photo ${previewIndex + 1}`} />
+            </div>
+
+            <div className="preview-thumbs" aria-label="Captured photos">
+              {captures.map((capture, index) => (
                 <button
-                  className={`background-card position-${index} ${index === 0 ? "selected" : ""}`.trim()}
+                  className={`preview-thumb ${index === previewIndex ? "is-active" : ""}`.trim()}
                   type="button"
-                  key={option.id}
-                  onClick={() => chooseBackground(option)}
-                  aria-label={option.name}
+                  key={index}
+                  onClick={() => setPreviewIndex(index)}
+                  aria-label={`Show photo ${index + 1}`}
+                  aria-pressed={index === previewIndex}
                 >
-                  <img src={option.previewSrc} alt={option.name} />
+                  <img src={capture} alt="" />
                 </button>
               ))}
-              <button className="carousel-next" type="button" onClick={chooseNextBackground} aria-label="Next background">
-                &gt;
-              </button>
             </div>
-            <div className="background-actions">
-              <button className="primary" type="button" onClick={goToCapture}>
-                Next
+
+            <div className="preview-actions">
+              <button className="btn btn-outline" type="button" onClick={handleRetake}>
+                Retake
+              </button>
+              <button className="btn btn-gold" type="button" onClick={handleSubmit} disabled={submitting}>
+                {submitting ? "Submitting\u2026" : "Submit"}
               </button>
             </div>
           </section>
         </main>
       )}
 
-      {step === "capture" && (
-        <main className="capture-screen">
-          <h2 className="capture-title">
-            Strike your best <span>poses</span>
-          </h2>
-          <section className="camera-area" aria-label="Camera preview">
-            <div className="video-wrap" style={{ "--capture-ratio": capturePreviewRatio }}>
-              <video ref={videoRef} autoPlay playsInline muted />
-              {countdown && <div className="countdown-overlay">{countdown}</div>}
+      {step === "result" && stripUrl && (
+        <main className="screen result-screen">
+          <BrandHeader />
+          <section className="result-content">
+            <div className="result-strip">
+              <img src={stripUrl} alt="Your finished photo strip" />
             </div>
-            <div className="capture-actions">
-              <button className="primary" type="button" disabled={!cameraReady || isCapturingSequence || isProcessingCaptures} onClick={captureImage}>
-                {captureLabel}
-              </button>
-            </div>
-          </section>
-        </main>
-      )}
 
-      {step === "edit" && (
-        <main className="editor-screen">
-          <div className="edit-content">
-            <section className="sheet-workspace">
-              <div className="sheet-preview left-strip-preview">
-                {sheetUrl ? <img src={sheetUrl} alt="Editable output preview" /> : "Preparing preview"}
+            <div className="result-copy">
+              <h1>
+                Your Photo
+                <br />
+                Strip is Ready!
+              </h1>
+
+              <div className="result-actions">
+                <button className="btn btn-outline" type="button" onClick={() => window.print()}>
+                  Print
+                </button>
+                <button className="btn btn-gold" type="button" onClick={goHome}>
+                  Home
+                </button>
               </div>
-            </section>
 
-            <aside className="emoji-side">
-              <section className="emoji-panel">
-                <div className="emoji-toolbar">
-                  <h2>Choose Emoji’s to display on strip</h2>
-                </div>
-                <div className="emoji-grid" aria-label="Emoji choices">
-                  {AVAILABLE_EMOJIS.map((emoji) => (
-                    <button
-                      className={activeEmoji.id === emoji.id ? "selected" : ""}
-                    type="button"
-                    key={emoji.id}
-                    aria-pressed={activeEmoji.id === emoji.id}
-                    onClick={() => selectEmojiForFixedSlot(emoji)}
-                  >
-                      <img src={emoji.src} alt={emoji.name} />
-                    </button>
-                  ))}
-                </div>
-              </section>
-            </aside>
-          </div>
-
-          <div className="edit-actions">
-            <button className="primary" type="button" onClick={() => resetProject("background")}>
-              Home
-            </button>
-            <button className="primary" type="button" onClick={printSheet}>
-              Print
-            </button>
-          </div>
+              {saveNotice && <p className="save-notice">{saveNotice}</p>}
+            </div>
+          </section>
         </main>
       )}
 
-      {sheetUrl && (
+      {stripUrl && (
         <div className="print-output" aria-hidden="true">
-          <img src={sheetUrl} alt="" />
+          <img src={stripUrl} alt="" />
+          <img src={stripUrl} alt="" />
         </div>
       )}
-
-      <canvas ref={canvasRef} />
     </div>
   );
 }
