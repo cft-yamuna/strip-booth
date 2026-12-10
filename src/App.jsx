@@ -9,9 +9,11 @@ const STRIP_TEMPLATE_HEIGHT = 1596;
 const STRIP_SCALE = 2;
 const PRINT_SHEET_WIDTH = 1200;
 const PRINT_SHEET_HEIGHT = 1800;
-const PRINT_TOP_PADDING = 12;
+const PRINT_TOP_PADDING = 2;
 const PRINT_EDGE_PADDING = 6;
-const PRINT_STRIP_GAP = 4;
+const PRINT_STRIP_GAP = 2;
+// Visible template artwork; exclude its transparent padding when printing.
+const STRIP_PRINT_BOUNDS = { x: 5, y: 10, width: 472, height: 1582 };
 const SAVE_URL = "/api/save-output-image";
 
 // Photo openings inside the strip template (template pixel coordinates).
@@ -188,10 +190,10 @@ async function composePrintSheet(stripSource) {
   for (let copy = 0; copy < 2; copy += 1) {
     ctx.drawImage(
       strip,
-      0,
-      0,
-      strip.naturalWidth,
-      strip.naturalHeight,
+      STRIP_PRINT_BOUNDS.x * STRIP_SCALE,
+      STRIP_PRINT_BOUNDS.y * STRIP_SCALE,
+      STRIP_PRINT_BOUNDS.width * STRIP_SCALE,
+      STRIP_PRINT_BOUNDS.height * STRIP_SCALE,
       PRINT_EDGE_PADDING + copy * (width + PRINT_STRIP_GAP),
       PRINT_TOP_PADDING,
       width,
