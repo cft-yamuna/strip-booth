@@ -9,6 +9,9 @@ const STRIP_TEMPLATE_HEIGHT = 1596;
 const STRIP_SCALE = 2;
 const PRINT_SHEET_WIDTH = 1200;
 const PRINT_SHEET_HEIGHT = 1800;
+const PRINT_TOP_PADDING = 18;
+const PRINT_EDGE_PADDING = 6;
+const PRINT_STRIP_GAP = 8;
 const SAVE_URL = "/api/save-output-image";
 
 // Photo openings inside the strip template (template pixel coordinates).
@@ -167,7 +170,7 @@ async function composeStrip(captures) {
   return canvas.toDataURL("image/png");
 }
 
-// Fit two complete strips on a 4 x 6 sheet without cropping or stretching.
+// Fit two complete strips with narrow print margins; widen them to fill each column.
 async function composePrintSheet(stripSource) {
   const strip = await loadImage(stripSource);
 
@@ -179,12 +182,8 @@ async function composePrintSheet(stripSource) {
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  const halfWidth = PRINT_SHEET_WIDTH / 2;
-  const scale = Math.min(halfWidth / strip.naturalWidth, PRINT_SHEET_HEIGHT / strip.naturalHeight);
-  const width = strip.naturalWidth * scale;
-  const height = strip.naturalHeight * scale;
-  const offsetX = (halfWidth - width) / 2;
-  const offsetY = (PRINT_SHEET_HEIGHT - height) / 2;
+  const width = (PRINT_SHEET_WIDTH - PRINT_EDGE_PADDING * 2 - PRINT_STRIP_GAP) / 2;
+  const height = PRINT_SHEET_HEIGHT - PRINT_TOP_PADDING - PRINT_EDGE_PADDING;
 
   for (let copy = 0; copy < 2; copy += 1) {
     ctx.drawImage(
@@ -193,8 +192,8 @@ async function composePrintSheet(stripSource) {
       0,
       strip.naturalWidth,
       strip.naturalHeight,
-      copy * halfWidth + offsetX,
-      offsetY,
+      PRINT_EDGE_PADDING + copy * (width + PRINT_STRIP_GAP),
+      PRINT_TOP_PADDING,
       width,
       height
     );
