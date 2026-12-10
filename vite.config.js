@@ -3,8 +3,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
+import QRCode from "qrcode";
 import { getImageBase64, getBackgroundRemovalStatus, isValidJobId, submitBackgroundRemoval } from "./api/remove-bg.js";
 import { createStripDownloads } from "./server/strip-download.js";
+import { saveGuestRecord } from "./server/supabase-guest.js";
+import { getSupabaseConfig, isSupabaseConfigured, uploadPhotoStrip } from "./server/supabase-upload.js";
 
 const OUTPUT_DIR = path.resolve(process.cwd(), "output_images");
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
@@ -38,7 +41,7 @@ async function readJsonBody(req) {
   return JSON.parse(body || "{}");
 }
 
-function outputImageSaver(downloadHost) {
+function outputImageSaver(downloadHost, supabaseConfig) {
   return {
     name: "output-image-saver",
     configureServer: configure,
@@ -91,10 +94,46 @@ function outputImageSaver(downloadHost) {
           );
         }
 
-        const download = await downloads.create(filename).catch((error) => {
-          server.config.logger.warn(`Photo strip QR unavailable: ${error.message}`);
-          return null;
-        });
+        let storage = null;
+        let storageError = null;
+        if (isSupabaseConfigured(supabaseConfig)) {
+          try {
+            storage = await uploadPhotoStrip(imageBuffer, filename, supabaseConfig);
+          } catch (error) {
+            storageError = error.message;
+            console.warn(`Could not upload ${filename} to Supabase. ${error.message}`);
+          }
+        } else {
+          storageError = "Supabase is not configured.";
+        }
+
+        let guest = null;
+        let tableError = null;
+        if (storage?.publicUrl) {
+          try {
+            guest = await saveGuestRecord(details, storage.publicUrl, supabaseConfig);
+          } catch (error) {
+            tableError = error.message;
+            console.warn(`Could not save guest details for ${filename}. ${error.message}`);
+          }
+        }
+
+        // The QR points at the hosted copy so guests can open it anywhere.
+        let download = null;
+        if (storage?.publicUrl) {
+          const qrCode = await QRCode.toDataURL(storage.publicUrl).catch((error) => {
+            server.config.logger.warn(`Photo strip QR unavailable: ${error.message}`);
+            return null;
+          });
+          if (qrCode) download = { url: storage.publicUrl, qrCode };
+        }
+
+        if (!download) {
+          download = await downloads.create(filename).catch((error) => {
+            server.config.logger.warn(`Photo strip QR unavailable: ${error.message}`);
+            return null;
+          });
+        }
 
         res.setHeader("Content-Type", "application/json");
         res.end(
@@ -105,6 +144,10 @@ function outputImageSaver(downloadHost) {
               ? path.join("output_images", detailsFilename)
               : null,
             download,
+            storage,
+            storageError,
+            guest,
+            tableError,
           })
         );
       } catch (error) {
@@ -198,7 +241,43 @@ function runpodBackgroundRemoval({ RUNPOD_API_KEY, RUNPOD_ENDPOINT_ID }) {
   };
 }
 
-export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, process.cwd(), ["RUNPOD_", "STRIP_DOWNLOAD_HOST"]);
-  return { plugins: [react(), outputImageSaver(env.STRIP_DOWNLOAD_HOST), runpodBackgroundRemoval(env)] };
+async function readHttpsOptions() {
+  const certDir = path.resolve(process.cwd(), "certs");
+  try {
+    const [pfx, passphrase] = await Promise.all([
+      fs.readFile(path.join(certDir, "strip-booth.pfx")),
+      fs.readFile(path.join(certDir, "passphrase.txt"), "utf8"),
+    ]);
+    return { pfx, passphrase: passphrase.trim() };
+  } catch {
+    return null;
+  }
+}
+
+export default defineConfig(async ({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), [
+    "RUNPOD_",
+    "STRIP_DOWNLOAD_HOST",
+    "SUPABASE_",
+    "VITE_SUPABASE_",
+  ]);
+  const https = mode === "https" ? await readHttpsOptions() : null;
+
+  if (mode === "https" && !https) {
+    console.warn(
+      "HTTPS certificates are missing. Run scripts/create-https-cert.ps1, then start again. Falling back to HTTP."
+    );
+  }
+
+  return {
+    plugins: [
+      react(),
+      outputImageSaver(env.STRIP_DOWNLOAD_HOST, getSupabaseConfig(env)),
+      runpodBackgroundRemoval(env),
+    ],
+    // `npm run dev:https` exposes the booth to the iPad over the LAN.
+    ...(mode === "https"
+      ? { server: { host: "0.0.0.0", ...(https ? { https } : {}) } }
+      : {}),
+  };
 });

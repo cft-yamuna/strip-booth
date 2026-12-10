@@ -903,10 +903,7 @@ h1 {
   .print-output {
     position: fixed;
     inset: 0;
-    display: flex !important;
-    align-items: center;
-    justify-content: center;
-    gap: 0.08in;
+    display: block !important;
     width: 4in;
     height: 6in;
     margin: 0;
@@ -916,7 +913,8 @@ h1 {
 
   .print-output img {
     display: block;
-    height: 5.9in;
-    width: auto;
+    width: 4in;
+    height: 6in;
+    object-fit: contain;
   }
 }

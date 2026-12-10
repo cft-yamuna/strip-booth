@@ -7,6 +7,12 @@ const STRIP_TEMPLATE_SRC = "/theme/strip-template.png";
 const STRIP_TEMPLATE_WIDTH = 484;
 const STRIP_TEMPLATE_HEIGHT = 1596;
 const STRIP_SCALE = 2;
+const PRINT_SHEET_WIDTH = 1200;
+const PRINT_SHEET_HEIGHT = 1800;
+// The strip (484:1596) is slightly narrower than half a 4:6 sheet (600:1800),
+// so the page can only be filled edge to edge by trimming a little of the
+// strip's height. The bias keeps the top logo and the bottom label evenly cropped.
+const PRINT_SHEET_CROP_BIAS = 0.53;
 const SAVE_URL = "/api/save-output-image";
 
 // Photo openings inside the strip template (template pixel coordinates).
@@ -165,6 +171,41 @@ async function composeStrip(captures) {
   return canvas.toDataURL("image/png");
 }
 
+// A 4 x 6 print sheet with the strip duplicated side by side and scaled to
+// cover the page, ready to save and to cut into two copies.
+async function composePrintSheet(stripSource) {
+  const strip = await loadImage(stripSource);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = PRINT_SHEET_WIDTH;
+  canvas.height = PRINT_SHEET_HEIGHT;
+
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const width = PRINT_SHEET_WIDTH / 2;
+  const scale = width / strip.naturalWidth;
+  const sourceHeight = PRINT_SHEET_HEIGHT / scale;
+  const sourceY = Math.max(0, (strip.naturalHeight - sourceHeight) * PRINT_SHEET_CROP_BIAS);
+
+  for (let copy = 0; copy < 2; copy += 1) {
+    ctx.drawImage(
+      strip,
+      0,
+      sourceY,
+      strip.naturalWidth,
+      sourceHeight,
+      copy * width,
+      0,
+      width,
+      PRINT_SHEET_HEIGHT
+    );
+  }
+
+  return canvas.toDataURL("image/png");
+}
+
 function BrandHeader({ align = "center" }) {
   return (
     <div className={`brand-layer brand-${align}`} aria-hidden="true">
@@ -196,6 +237,7 @@ export default function App() {
   const [captures, setCaptures] = useState([]);
   const [previewIndex, setPreviewIndex] = useState(0);
   const [stripUrl, setStripUrl] = useState("");
+  const [sheetUrl, setSheetUrl] = useState("");
   const [countdown, setCountdown] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [saveNotice, setSaveNotice] = useState("");
@@ -355,15 +397,18 @@ export default function App() {
       }
 
       const strip = await composeStrip(frames);
+      const sheet = await composePrintSheet(strip);
       setCaptures(frames);
       setPreviewIndex(0);
       setStripUrl(strip);
+      setSheetUrl(sheet);
       setStep("preview");
     } catch (error) {
       console.error("Photo capture failed.", error);
       setCameraError(error?.message || "Could not capture your photos.");
       setCaptures([]);
       setStripUrl("");
+      setSheetUrl("");
       setStep("capture");
     } finally {
       setCountdown(null);
@@ -374,13 +419,14 @@ export default function App() {
   function handleRetake() {
     setCaptures([]);
     setStripUrl("");
+    setSheetUrl("");
     setPreviewIndex(0);
     setSaveNotice("");
     setStep("capture");
   }
 
   async function handleSubmit() {
-    if (!stripUrl || submitting) return;
+    if (!sheetUrl || submitting) return;
 
     setSubmitting(true);
     setSaveNotice("");
@@ -389,14 +435,16 @@ export default function App() {
       const response = await fetch(SAVE_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ imageData: stripUrl, details }),
+        body: JSON.stringify({ imageData: sheetUrl, details }),
       });
 
       if (!response.ok) {
         throw new Error(await response.text());
       }
 
-      const { download } = await response.json();
+      const { download, storageError, tableError } = await response.json();
+      if (storageError) console.warn("Supabase upload failed.", storageError);
+      if (tableError) console.warn("Guest details could not be stored.", tableError);
       setStripDownload(download ?? null);
     } catch (error) {
       console.warn("Could not save the photo strip.", error);
@@ -414,6 +462,7 @@ export default function App() {
     setCaptures([]);
     setPreviewIndex(0);
     setStripUrl("");
+    setSheetUrl("");
     setSaveNotice("");
     setStripDownload(null);
     setCameraError("");
@@ -603,11 +652,11 @@ export default function App() {
               </h1>
 
               {stripDownload ? (
-                <a className="result-download" href={stripDownload.url} aria-label="Download photo strip">
+                <a className="result-download" href={stripDownload.url} target="_blank" rel="noreferrer" aria-label="Download photo strip">
                   <img src={stripDownload.qrCode} alt="" />
                 </a>
               ) : (
-                <a className="result-download" href={stripUrl} download="photo-strip.png">
+                <a className="result-download" href={sheetUrl} download="photo-strip.png">
                   Download photo strip
                 </a>
               )}
@@ -627,10 +676,9 @@ export default function App() {
         </main>
       )}
 
-      {stripUrl && (
+      {sheetUrl && (
         <div className="print-output" aria-hidden="true">
-          <img src={stripUrl} alt="" />
-          <img src={stripUrl} alt="" />
+          <img src={sheetUrl} alt="" />
         </div>
       )}
     </div>
