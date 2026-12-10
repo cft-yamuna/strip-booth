@@ -9,9 +9,9 @@ const STRIP_TEMPLATE_HEIGHT = 1596;
 const STRIP_SCALE = 2;
 const PRINT_SHEET_WIDTH = 1200;
 const PRINT_SHEET_HEIGHT = 1800;
-const PRINT_TOP_PADDING = 18;
+const PRINT_TOP_PADDING = 12;
 const PRINT_EDGE_PADDING = 6;
-const PRINT_STRIP_GAP = 8;
+const PRINT_STRIP_GAP = 4;
 const SAVE_URL = "/api/save-output-image";
 
 // Photo openings inside the strip template (template pixel coordinates).
