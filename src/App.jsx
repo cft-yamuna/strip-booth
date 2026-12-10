@@ -9,10 +9,6 @@ const STRIP_TEMPLATE_HEIGHT = 1596;
 const STRIP_SCALE = 2;
 const PRINT_SHEET_WIDTH = 1200;
 const PRINT_SHEET_HEIGHT = 1800;
-// The strip (484:1596) is slightly narrower than half a 4:6 sheet (600:1800),
-// so the page can only be filled edge to edge by trimming a little of the
-// strip's height. The bias keeps the top logo and the bottom label evenly cropped.
-const PRINT_SHEET_CROP_BIAS = 0.53;
 const SAVE_URL = "/api/save-output-image";
 
 // Photo openings inside the strip template (template pixel coordinates).
@@ -171,8 +167,7 @@ async function composeStrip(captures) {
   return canvas.toDataURL("image/png");
 }
 
-// A 4 x 6 print sheet with the strip duplicated side by side and scaled to
-// cover the page, ready to save and to cut into two copies.
+// Fit two complete strips on a 4 x 6 sheet without cropping or stretching.
 async function composePrintSheet(stripSource) {
   const strip = await loadImage(stripSource);
 
@@ -184,22 +179,24 @@ async function composePrintSheet(stripSource) {
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  const width = PRINT_SHEET_WIDTH / 2;
-  const scale = width / strip.naturalWidth;
-  const sourceHeight = PRINT_SHEET_HEIGHT / scale;
-  const sourceY = Math.max(0, (strip.naturalHeight - sourceHeight) * PRINT_SHEET_CROP_BIAS);
+  const halfWidth = PRINT_SHEET_WIDTH / 2;
+  const scale = Math.min(halfWidth / strip.naturalWidth, PRINT_SHEET_HEIGHT / strip.naturalHeight);
+  const width = strip.naturalWidth * scale;
+  const height = strip.naturalHeight * scale;
+  const offsetX = (halfWidth - width) / 2;
+  const offsetY = (PRINT_SHEET_HEIGHT - height) / 2;
 
   for (let copy = 0; copy < 2; copy += 1) {
     ctx.drawImage(
       strip,
       0,
-      sourceY,
-      strip.naturalWidth,
-      sourceHeight,
-      copy * width,
       0,
+      strip.naturalWidth,
+      strip.naturalHeight,
+      copy * halfWidth + offsetX,
+      offsetY,
       width,
-      PRINT_SHEET_HEIGHT
+      height
     );
   }
 
